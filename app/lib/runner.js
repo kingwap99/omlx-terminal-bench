@@ -496,10 +496,6 @@ async function loop(cfg, run) {
     run.status = "error";
     run.note = String(err?.message || err);
     saveRun(run, records);
-  } finally {
-    if (cfg.harbor.autoStopColima !== false) await stopColima(cfg, path.join(dir, "runner.log"));
-    runtime.delete(run.id);
-    if (activeRunId === run.id) activeRunId = null;
   }
 }
 
@@ -574,7 +570,13 @@ export async function createRun(cfg, payload) {
     baseUrl: cfg.omlx.baseUrl,
     apiKey: cfg.omlx.apiKey,
   };
-  const id = payload.id || stampId();
+  let id = payload.id || stampId();
+  if (!payload.id) {
+    /* Timestamp ids only have second precision: keep runs created in the same
+       second distinct instead of overwriting the earlier run.json. */
+    const base = id;
+    for (let n = 1; fs.existsSync(runDir(id)); n++) id = `${base}-${n + 1}`;
+  }
   const dir = runDir(id);
   fs.mkdirSync(dir, { recursive: true });
   const machine =
@@ -617,11 +619,64 @@ export async function createRun(cfg, payload) {
   return run;
 }
 
+function nextQueuedRun() {
+  return (
+    listRuns()
+      .filter((run) => run.status === "queued")
+      .sort((a, b) => String(a.createdAt || "").localeCompare(String(b.createdAt || "")) || String(a.id).localeCompare(String(b.id)))[0] || null
+  );
+}
+
+async function executeRun(cfg, run) {
+  const dir = runDir(run.id);
+  const logFile = path.join(dir, "runner.log");
+  try {
+    if (run.options.preload) {
+      try {
+        const p = await preloadCheck(providerFor(cfg, run), run.model);
+        fs.appendFileSync(logFile, `\n[runner] preload ok ${p.model} in ${p.seconds.toFixed(1)}s\n`);
+        run.preloadSeconds = p.seconds;
+        saveRun(run);
+      } catch (e) {
+        fs.appendFileSync(logFile, `\n[runner] preload failed: ${e.message}\n`);
+        run.status = "error";
+        run.note = `Model load failed: ${e.message}`;
+        saveRun(run);
+        return;
+      }
+    }
+    await loop(cfg, run);
+  } catch (err) {
+    run.status = "error";
+    run.note = String(err?.message || err);
+    saveRun(run);
+  } finally {
+    runtime.delete(run.id);
+    if (activeRunId === run.id) activeRunId = null;
+    /* Hand the single active slot to the oldest queued run, and keep Colima up
+       while there is still work in the queue. */
+    const next = await dispatchQueued(cfg);
+    if (!next.started && cfg.harbor.autoStopColima !== false) await stopColima(cfg, logFile);
+  }
+}
+
+export async function dispatchQueued(cfg) {
+  if (activeRunId) return { started: false, reason: "another-run-active:" + activeRunId };
+  const next = nextQueuedRun();
+  if (!next) return { started: false, reason: "queue-empty" };
+  return startRun(cfg, next.id);
+}
+
 export async function startRun(cfg, id) {
   const run = readRun(id);
   if (!run) throw new Error("Run not found");
   if (runtime.has(id)) return { started: false, reason: "already-running", run };
   if (activeRunId && activeRunId !== id) return { started: false, reason: "another-run-active:" + activeRunId, run };
+  /* Reserve the slot before the first await so concurrent start requests (or
+     two queued runs waking at once) cannot both begin executing. */
+  const rt = { child: null, pauseRequested: false, cancelRequested: false };
+  runtime.set(id, rt);
+  activeRunId = id;
   if (cfg.harbor.requireDocker !== false) {
     /* Bring the VM up as part of starting the run: the socket is only needed
        while batches execute, and a login-time daemon would sit idle all day. */
@@ -640,34 +695,21 @@ export async function startRun(cfg, id) {
       run.status = "error";
       run.note = `Container runtime unreachable: ${docker.detail || "docker info failed"}. Press Resume to retry.`;
       saveRun(run);
+      runtime.delete(id);
+      if (activeRunId === id) activeRunId = null;
       return { started: false, reason: "docker-unavailable", run };
     }
   }
-  const rt = { child: null, pauseRequested: false, cancelRequested: false };
-  runtime.set(id, rt);
-  activeRunId = id;
   run.status = "running";
   run.note = null;
   saveRun(run);
-  (async () => {
-    if (run.options.preload) {
-      try {
-        const p = await preloadCheck(providerFor(cfg, run), run.model);
-        fs.appendFileSync(path.join(runDir(id), "runner.log"), `\n[runner] preload ok ${p.model} in ${p.seconds.toFixed(1)}s\n`);
-        run.preloadSeconds = p.seconds;
-        saveRun(run);
-      } catch (e) {
-        fs.appendFileSync(path.join(runDir(id), "runner.log"), `\n[runner] preload failed: ${e.message}\n`);
-        run.status = "error";
-        run.note = `Model load failed: ${e.message}`;
-        saveRun(run);
-        runtime.delete(id);
-        if (activeRunId === id) activeRunId = null;
-        return;
-      }
-    }
-    await loop(cfg, run);
-  })();
+  executeRun(cfg, run).catch((err) => {
+    run.status = "error";
+    run.note = String(err?.message || err);
+    saveRun(run);
+    runtime.delete(id);
+    if (activeRunId === id) activeRunId = null;
+  });
   return { started: true, run };
 }
 
@@ -740,7 +782,7 @@ export function runView(cfg, run) {
 export function markOrphansInterrupted() {
   for (const run of listRuns()) {
     if (runtime.has(run.id)) continue;
-    if (run.status === "running" || run.status === "queued") {
+    if (run.status === "running") {
       run.status = "paused";
       run.note = "Interrupted by a service restart. Resume to continue.";
       saveRun(run);

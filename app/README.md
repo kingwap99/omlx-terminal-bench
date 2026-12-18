@@ -6,7 +6,7 @@ A local app that benchmarks oMLX models with the same method the ponkcoding arti
 
 1. **Pick a model**: lists models live from oMLX `/v1/models` (size, context, loaded state) and can load, unload, or preload them.
 2. **Track progress**: refreshes every 4 seconds with current batch, completed tasks, ETA, per-task results, and a live log tail.
-3. **Pause and resume**: runs execute serially, one task per harbor invocation. Pause waits for the running task to finish (or kills it immediately); unfinished tasks re-run when you resume.
+3. **Pause and resume**: runs execute serially, one task per harbor invocation. Starting another run while one is active queues it, and the oldest queued run starts automatically as soon as the active run ends. Pause waits for the running task to finish (or kills it immediately); unfinished tasks re-run when you resume.
 4. **Save and compare**: every run is stored under `data/runs/<id>/` (run.json, results.json, raw harbor output, trial copies). The Compare tab puts selected runs side by side, can include the article's 86-task rows, and shows a per-task ✅/❌/⏱ matrix between local runs.
 5. **Host hardware**: at start the app snapshots the Mac Studio specs from oMLX admin `device-info` (chip, DRAM, GPU cores) plus engine versions from `/admin/api/stats`, and stores them in the run record.
 
@@ -73,4 +73,5 @@ scripts/install-launchagent.mjs  macOS LaunchAgent installer
 - `DOCKER_HOST` (Colima) and `OPENAI_API_KEY` are passed through the environment.
 - Optional preload sends a tiny request before starting, turning a failed model load into a clear error instead of dozens of timeouts.
 - Each batch has a hard cap (default 300 min); exceeding it SIGTERMs then SIGKILLs the whole process group.
-- On service restart, runs left in "running" are marked paused so they can be resumed.
+- Starting a run while another is active leaves it `queued`; the server promotes the oldest queued run when the active slot is freed (completion, pause, cancel, or error), and keeps Colima running while the queue is non-empty.
+- On service restart, runs left in "running" are marked paused so they can be resumed; runs still in `queued` stay queued and are picked up automatically at boot.

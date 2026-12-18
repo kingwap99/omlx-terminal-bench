@@ -352,6 +352,8 @@ const server = http.createServer((req, res) => {
 const PORT = Number(process.env.PORT || cfg.port || 4665);
 server.listen(PORT, "0.0.0.0", () => {
   console.log(`[bench] http://localhost:${PORT}  (oMLX ${cfg.omlx.baseUrl})`);
+  /* Pick up runs that were queued when the service last stopped. */
+  runner.dispatchQueued(cfg).catch((e) => console.error("[queue]", e));
 });
 
 /* version bump probe */
