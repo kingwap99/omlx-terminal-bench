@@ -245,6 +245,8 @@ function buildArgs(cfg, run, taskNames, jobName) {
   const prov = providerFor(cfg, run);
   const endpoint = (prov.containerBaseUrl || prov.baseUrl).replace(/\/+$/, "");
   const args = ["run", "-p", path.join(h.datasetDir, run.dataset), "-a", h.agent, "--ak", `version=${h.agentVersion}`, "-m", `openai/${run.model}`, "--base-url", `${endpoint}/v1`, "-n", String(run.options.batchConcurrency), "-r", String(h.maxRetries)];
+  const qwenSettings = writeQwenRunSettings(cfg, run);
+  if (qwenSettings) args.push("--ak", `config=${qwenSettings}`);
   const attempts = Number(run.options.nAttempts || 1);
   if (attempts > 1) args.push("-k", String(attempts));
   const mult = Number(run.options.agentTimeoutMultiplier || 1);
@@ -263,6 +265,38 @@ function buildArgs(cfg, run, taskNames, jobName) {
   }
   args.push("-o", path.join(runDir(run.id), "harbor"), "--job-name", jobName, "-y");
   return args;
+}
+
+const REASONING_EFFORTS = new Set(["low", "medium", "high", "xhigh", "max"]);
+
+function normalizeReasoningEffort(value) {
+  const effort = String(value || "").trim().toLowerCase();
+  return REASONING_EFFORTS.has(effort) ? effort : null;
+}
+
+/* Per-run qwen-code settings. The effort is written as both the global
+   model.reasoningEffort and a verbatim samplingParams.reasoning_effort so
+   unknown OpenAI-compatible model ids still send the field to opencodex. */
+function writeQwenRunSettings(cfg, run) {
+  const effort = normalizeReasoningEffort(run.options?.reasoningEffort);
+  if (!effort || !/qwen/i.test(String(cfg.harbor.agent || ""))) return null;
+  const settings = {
+    model: {
+      reasoningEffort: effort,
+      generationConfig: {
+        streamIdleTimeoutMs: 900000,
+        contextWindowSize: Math.max(32768, Number(cfg.harbor.qwenContextWindow) || 262144),
+        samplingParams: {
+          reasoning_effort: effort,
+          max_tokens: 64000,
+        },
+      },
+    },
+  };
+  const file = path.join(runDir(run.id), "qwen-settings.json");
+  fs.mkdirSync(path.dirname(file), { recursive: true });
+  fs.writeFileSync(file, JSON.stringify(settings, null, 2));
+  return file;
 }
 
 function collectBatchResults(run, records, batchDir, taskMeta, jobName) {
@@ -577,6 +611,11 @@ export async function createRun(cfg, payload) {
     const base = id;
     for (let n = 1; fs.existsSync(runDir(id)); n++) id = `${base}-${n + 1}`;
   }
+  const rawEffort = payload.reasoningEffort;
+  const reasoningEffort = normalizeReasoningEffort(rawEffort);
+  if (rawEffort !== undefined && rawEffort !== null && String(rawEffort).trim() !== "" && !reasoningEffort) {
+    throw new Error(`Invalid reasoningEffort: ${rawEffort}. Expected low, medium, high, xhigh, or max.`);
+  }
   const dir = runDir(id);
   fs.mkdirSync(dir, { recursive: true });
   const machine =
@@ -602,6 +641,7 @@ export async function createRun(cfg, payload) {
       agentTimeoutMultiplier: Math.max(0.25, Math.min(8, Number(payload.agentTimeoutMultiplier) || Number(cfg.harbor.agentTimeoutMultiplier) || 1)),
       nAttempts: Math.max(1, Math.min(5, Math.round(Number(payload.nAttempts) || Number(cfg.harbor.nAttempts) || 1))),
       preload: payload.preload !== false,
+      ...(reasoningEffort ? { reasoningEffort } : {}),
     },
     notify: cfg.notify !== false,
     status: "queued",

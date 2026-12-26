@@ -177,6 +177,7 @@ $("btnStart").addEventListener("click", async () => {
         batchTimeoutMin: Number($("numTimeout").value) || 300,
         agentTimeoutMultiplier: Number($("numTimeoutMult").value) || 1,
         nAttempts: Number($("numAttempts").value) || 1,
+        reasoningEffort: $("selReasoningEffort")?.value || undefined,
         preload: $("chkPreload").checked,
       }),
     });
@@ -295,6 +296,7 @@ async function refreshRunDetail() {
       <div><b>Model</b>${esc(r.model)}</div><div><b>Agent</b>${esc(r.agent)} ${esc(r.agentVersion || "")}</div>
       <div><b>Dataset</b>${esc(r.dataset)} (${p.total} tasks)</div><div><b>Run mode</b>${(r.options?.batchConcurrency ?? 1) === 1 ? "serial" : "parallel ×" + r.options.batchConcurrency}</div>
       <div><b>Agent timeout</b>${r.options?.agentTimeoutMultiplier && r.options.agentTimeoutMultiplier !== 1 ? `×${r.options.agentTimeoutMultiplier}` : "dataset default"}</div>
+      <div><b>Reasoning effort</b>${esc(r.options?.reasoningEffort || "model default")}</div>
       <div><b>Attempts per task</b>${nAtt}${nAtt > 1 ? ` · all-attempt pass ${s.taskPassedAll ?? 0}/${s.taskScored ?? 0} · any ${s.taskPassedAny ?? 0}/${s.taskScored ?? 0}` : ""}</div>
       <div><b>Leak-checked</b>${fmtPct(s.cleanPct)} (${s.cleanPassed ?? 0}/${s.clean ?? 0})</div><div><b>Raw pass</b>${s.passed ?? 0}/${s.scored ?? 0} (${fmtPct(s.rawPct)})</div>
       <div><b>Timeouts</b>${s.timeouts ?? 0}</div><div><b>Leak flags</b>${s.flagged ?? 0} (${s.flaggedPasses ?? 0} passing)</div>
@@ -368,6 +370,7 @@ async function renderComparePicker() {
       (r.options?.batchConcurrency ?? 1) === 1 ? "serial" : "parallel ×" + r.options.batchConcurrency,
       "timeout ×" + (r.options?.agentTimeoutMultiplier ?? 1),
       "attempts " + (r.options?.nAttempts ?? 1),
+      ...(r.options?.reasoningEffort ? ["effort " + r.options.reasoningEffort] : []),
       `${r.summary?.passed ?? 0}/${r.summary?.scored ?? 0} passed`,
     ].join(" · "),
   }));
