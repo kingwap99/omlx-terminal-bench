@@ -199,12 +199,14 @@ async function refreshRuns() {
   state.runs = await api("/api/runs");
   const box = $("runsTable");
   if (!state.runs.length) { box.innerHTML = '<p class="muted">No runs yet</p>'; return; }
-  box.innerHTML = `<table><thead><tr><th>Name</th><th>Status</th><th class="num">Progress</th><th class="num">Passed</th><th class="num">Clean</th><th class="num">Median</th><th class="num">Elapsed</th><th class="num">Timeouts</th><th>Machine</th><th>Created</th></tr></thead><tbody>${state.runs
+  box.innerHTML = `<table><thead><tr><th>Name</th><th>Status</th><th class="num">Error</th><th class="num">Progress</th><th class="num">Passed</th><th class="num">Clean</th><th class="num">Median</th><th class="num">Elapsed</th><th class="num">Timeouts</th><th>Machine</th><th>Created</th></tr></thead><tbody>${state.runs
     .map((r) => {
       const s = r.summary || {};
+      const errors = (s.scored ?? 0) - (s.passed ?? 0);
       return `<tr data-run="${esc(r.id)}" style="cursor:pointer">
         <td><b>${esc(r.name)}</b>${r.active ? ' <span class="badge blue">live</span>' : ""}</td>
         <td>${statusBadge(r.status)}${r.runningOrphan ? '<span class="badge yellow">interrupted</span>' : ""}</td>
+        <td class="num"${errors ? ' style="color:var(--bad)"' : ""}>${errors}</td>
         <td class="num">${s.scored ?? 0}/${r.tasks.length}</td>
         <td class="num">${s.passed ?? 0} (${fmtPct(s.rawPct)})</td>
         <td class="num">${fmtPct(s.cleanPct)}${s.flagged ? ` ⚠${s.flagged}` : ""}</td>
@@ -247,8 +249,17 @@ async function refreshRunDetail() {
     if (!byTask.has(x.task)) byTask.set(x.task, []);
     byTask.get(x.task).push(x);
   }
-  const rows = [...byTask.entries()].map(([task, list]) => {
+  const ordered = [...byTask.entries()].map(([task, list]) => {
     const first = list[0];
+    return { task, list, first, idx: r.tasks.findIndex((t) => t.name === task) };
+  });
+  ordered.sort((a, b) => {
+    const ai = a.idx < 0 ? Number.MAX_SAFE_INTEGER : a.idx;
+    const bi = b.idx < 0 ? Number.MAX_SAFE_INTEGER : b.idx;
+    if (ai !== bi) return ai - bi;
+    return String(a.task).localeCompare(String(b.task));
+  });
+  const rows = ordered.map(({ task, list, first, idx }, i) => {
     const multi = list.length > 1;
     const passedN = list.filter((x) => x.passed).length;
     const timeouts = list.filter((x) => x.timedOut).length;
@@ -279,6 +290,7 @@ async function refreshRunDetail() {
         ? fmtMin(first.durationSec / 60)
         : "—";
     return `<tr class="${rowCls}">
+      <td class="num muted">${idx >= 0 ? idx + 1 : i + 1}</td>
       <td>${esc(task)}</td><td>${esc(first.difficulty || "—")}</td>
       <td>${resultCell}</td>
       <td class="num"${limit ? ` title="agent timeout${esc(limit)}"` : ""}>${timeCell}</td>
@@ -326,7 +338,7 @@ async function refreshRunDetail() {
         <button class="small danger" data-act="delete">Delete run</button>` : ""}
     </div>
     <h3>Per-task results</h3>
-    <div class="table-wrap"><table><thead><tr><th>Task</th><th>Difficulty</th><th>Result</th><th class="num">Time</th><th class="num">Tool calls</th><th class="num">tokens in/out</th><th class="num">tok/s</th><th>Leak check</th></tr></thead><tbody>${rows || '<tr><td colspan="8" class="muted">No completed tasks yet</td></tr>'}</tbody></table></div>
+    <div class="table-wrap"><table><thead><tr><th class="num">#</th><th>Task</th><th>Difficulty</th><th>Result</th><th class="num">Time</th><th class="num">Tool calls</th><th class="num">tokens in/out</th><th class="num">tok/s</th><th>Leak check</th></tr></thead><tbody>${rows || '<tr><td colspan="9" class="muted">No completed tasks yet</td></tr>'}</tbody></table></div>
     ${pending.length ? `<p class="muted">Pending: ${esc(pending.slice(0, 40).join(", "))}${pending.length > 40 ? `… (${pending.length} total)` : ""}</p>` : ""}
     <h3>Runner log (last 120 lines)</h3><div class="log">${esc(r.logTail || "(no log yet)")}</div>
   </div>`;
