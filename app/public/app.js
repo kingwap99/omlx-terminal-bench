@@ -17,6 +17,7 @@ const statusBadge = (s) => { const [t, c] = STATUS[s] || [s, "gray"]; return `<s
 let state = { models: [], providers: [], providerId: "omlx", runs: [], tasks: {}, selectedModel: null, selectedRun: null, compareIds: new Set() };
 let pollTimer = null;
 let preferredModel = "";
+let userSelectedProvider = false;
 
 function populatePreferred() {
   const sel = $("cfgPreferred");
@@ -53,8 +54,10 @@ async function refreshServer() {
     let label = provs.find((p) => p.id === state.providerId)?.label || state.providerId;
     let st = await api(`/api/providers/${pid}/models`);
     /* A provider that is down (e.g. oMLX between runs) must not blank the
-       launcher: fall back to the first provider that can list models. */
-    if (st.error) {
+       launcher on first load: fall back to the first provider that can list
+       models. Once the user picks a provider explicitly, keep it selected and
+       show its error instead of silently jumping to another provider. */
+    if (st.error && !userSelectedProvider) {
       for (const p of provs) {
         if (p.id === state.providerId) continue;
         const alt = await api(`/api/providers/${encodeURIComponent(p.id)}/models`).catch(() => null);
@@ -601,7 +604,7 @@ function renderProvidersEditor() {
 
 function bindProviderControls() {
   const sel = $("selProvider");
-  if (sel) sel.addEventListener("change", (e) => { state.providerId = e.target.value; state.selectedModel = null; refreshServer(); });
+  if (sel) sel.addEventListener("change", (e) => { userSelectedProvider = true; state.providerId = e.target.value; state.selectedModel = null; refreshServer(); });
   const add = $("btnAddProv");
   if (add) add.addEventListener("click", () => { provDraft.push({ id: "", label: "Provider", baseUrl: "", apiKey: "" }); renderProvidersEditor(); });
   const save = $("btnSaveProv");
