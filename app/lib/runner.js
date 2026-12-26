@@ -4,7 +4,7 @@ import os from "node:os";
 import { spawn } from "node:child_process";
 import { RUNS_DIR } from "./config.js";
 import { listTasks, filterTasks, recordFromTrial, summarize } from "./tasks.js";
-import { machineSnapshot, preloadCheck } from "./omlx.js";
+import { deviceInfo, machineSnapshot, preloadCheck } from "./omlx.js";
 
 const runtime = new Map(); // runId -> { child, pauseRequested, cancelRequested, batchDir }
 /* oMLX serves one stream, so two runs at once starve each other. */
@@ -618,10 +618,23 @@ export async function createRun(cfg, payload) {
   }
   const dir = runDir(id);
   fs.mkdirSync(dir, { recursive: true });
-  const machine =
-    provider.id === "omlx"
-      ? await machineSnapshot(cfg).catch((e) => ({ capturedAt: new Date().toISOString(), error: String(e.message || e) }))
-      : { capturedAt: new Date().toISOString(), provider: provider.label, baseUrl: provider.baseUrl, note: "provider has no admin spec API" };
+  /* Snapshot hardware from the *selected* provider's own admin API. Providers
+     that speak oMLX (any baseUrl, not just the legacy "omlx" id) get a real
+     snapshot; others (e.g. OpenCodex proxy) keep the note. */
+  const providerCfg = { baseUrl: provider.baseUrl, apiKey: provider.apiKey };
+  let machine = null;
+  let probeErr = null;
+  try {
+    await deviceInfo(providerCfg);
+    machine = await machineSnapshot(providerCfg);
+  } catch (e) {
+    probeErr = e;
+  }
+  if (!machine) {
+    machine = probeErr?.status === 404
+      ? { capturedAt: new Date().toISOString(), provider: provider.label, baseUrl: provider.baseUrl, note: "provider has no admin spec API" }
+      : { capturedAt: new Date().toISOString(), provider: provider.label, baseUrl: provider.baseUrl, error: `device-info probe failed: ${String(probeErr?.message || probeErr)}` };
+  }
   machine.local = { hostname: os.hostname(), platform: `${os.type()} ${os.release()}`, arch: os.arch(), cpus: os.cpus().length, totalMemoryGb: +(os.totalmem() / 1024 ** 3).toFixed(1), node: process.version, role: "benchmark controller" };
   const run = {
     id,
