@@ -138,7 +138,13 @@ export function recordFromTrial(task, trialDir, meta = {}) {
   const rewards = verifier.rewards || {};
   let reward = null;
   if (Object.keys(rewards).length) reward = rewards.reward !== undefined ? rewards.reward : Number(Object.values(rewards)[0]);
-  if (reward === null && Object.keys(exception).length) reward = 0;
+  /* A cancelled trial never ran its verifier, so scoring it 0 turns a pause or
+     restart into a wrong answer. Leave it unscored and let resume re-run it. */
+  const cancelled =
+    exception.exception_type === "CancelledError" ||
+    /Trial .* cancelled/.test(readText(path.join(trialDir, "trial.log")));
+  if (cancelled) reward = null;
+  else if (reward === null && Object.keys(exception).length) reward = 0;
   const passed = Number(reward || 0) >= 1.0;
 
   const agentResult = result.agent_result || {};
